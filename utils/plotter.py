@@ -3,14 +3,14 @@ from datetime import datetime
 import numpy as np
 import matplotlib.pyplot as plt
 
-def setup_plot_style(font_family='Times New Roman', font_size=14):
+def setup_plot_style(font_family='Times New Roman', font_size=15):
     plt.rcParams.update({
         'font.family': 'serif',
         'font.serif': [font_family, 'DejaVu Serif', 'Times New Roman'],
         'font.size': font_size,
-        'axes.labelsize': font_size + 2,
-        'axes.titlesize': font_size + 2,
-        'legend.fontsize': font_size - 2,
+        'axes.labelsize': font_size + 3,
+        'axes.titlesize': font_size + 3,
+        'legend.fontsize': font_size - 1,
         'xtick.labelsize': font_size,
         'ytick.labelsize': font_size,
         'lines.linewidth': 2.4,
@@ -33,7 +33,7 @@ def smooth_curve(points, factor=0.88):
     return smoothed
 
 def plot_results(results_dict, save_path="result/multimodal_comparison.png",
-                 font_family='Times New Roman', font_size=14, markers=None, lines=None):
+                 font_family='Times New Roman', font_size=15, markers=None, lines=None):
     if markers is None:
         markers = ['o', 's', '^', 'D', 'v', 'p', 'X', '*']
     if lines is None:
@@ -56,7 +56,6 @@ def plot_results(results_dict, save_path="result/multimodal_comparison.png",
         {
             "keys": ["top1", "acc", "Top1", "Acc"],
             "ylabel": "Top-1 Accuracy (%)",
-            "title": "Top-1 Accuracy vs. Communication Rounds",
             "tag": "top1_accuracy",
             "legend_loc": "lower right",
             "ylim_bottom": 0.0
@@ -64,7 +63,6 @@ def plot_results(results_dict, save_path="result/multimodal_comparison.png",
         {
             "keys": ["top5", "Top5"],
             "ylabel": "Top-5 Accuracy (%)",
-            "title": "Top-5 Accuracy vs. Communication Rounds",
             "tag": "top5_accuracy",
             "legend_loc": "lower right",
             "ylim_bottom": 0.0
@@ -72,7 +70,6 @@ def plot_results(results_dict, save_path="result/multimodal_comparison.png",
         {
             "keys": ["f1", "macro_f1", "F1"],
             "ylabel": "Macro-F1 Score (%)",
-            "title": "Macro-F1 Score vs. Communication Rounds",
             "tag": "macro_f1",
             "legend_loc": "lower right",
             "ylim_bottom": 0.0
@@ -80,7 +77,6 @@ def plot_results(results_dict, save_path="result/multimodal_comparison.png",
         {
             "keys": ["loss", "Loss"],
             "ylabel": "Test Loss",
-            "title": "Test Loss vs. Communication Rounds",
             "tag": "test_loss",
             "legend_loc": "upper right",
             "ylim_bottom": None
@@ -132,9 +128,8 @@ def plot_results(results_dict, save_path="result/multimodal_comparison.png",
                 zorder=3
             )
 
-        ax.set_xlabel("Global Communication Rounds")
+        ax.set_xlabel("Global Rounds")
         ax.set_ylabel(m_cfg["ylabel"])
-        ax.set_title(m_cfg["title"])
         ax.legend(loc=m_cfg["legend_loc"], framealpha=0.92, facecolor='white', edgecolor='none')
         ax.grid(True, linestyle='--', alpha=0.55)
         ax.set_xlim(left=0, right=max_round)

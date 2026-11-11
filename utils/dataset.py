@@ -206,6 +206,167 @@ class UAVAERDataset(Dataset):
             img = self.transform(img)
         return (img, self.tokens[idx]), int(self.targets[idx])
 
+class RSICDDataset(Dataset):
+    """
+    RSICD (Remote Sensing Image Captioning Dataset) 遥感图文双模态数据集
+    - 图像模态: 遥感/航拍地貌场景 (airport, beach, farmland, forest, port 等 30 类别)
+    - 文本模态: 每个场景匹配 5 条自然语言解译句子
+    - 部署路径: data/rsicd/imgs 与 data/rsicd/dataset_rsicd.json (或 dataset.json)
+    """
+    CLASSES = [
+        "airport", "bareland", "baseballfield", "beach", "bridge",
+        "center", "church", "commercial", "denseresidential", "desert",
+        "farmland", "forest", "industrial", "meadow", "mediumresidential",
+        "mountain", "park", "parking", "playground", "pond",
+        "port", "railwaystation", "resort", "river", "school",
+        "sparseresidential", "square", "stadium", "storagetanks", "viaduct"
+    ]
+
+    def __init__(self, root="./data/rsicd", train=True, transform=None, seq_len=24, vocab_size=2500):
+        self.root = os.path.abspath(root)
+        self.train = train
+        self.transform = transform
+        self.seq_len = seq_len
+        self.vocab_size = vocab_size
+        self.num_classes = len(self.CLASSES)
+
+        split_tag = "train" if train else "test"
+        self.cache_path = os.path.join(self.root, f"rsicd_flat_masked_{split_tag}_cache.npz")
+
+        if os.path.exists(self.cache_path):
+            cached = np.load(self.cache_path)
+            self.images = cached["images"]
+            self.targets = cached["targets"]
+            self.tokens = torch.from_numpy(cached["tokens"])
+        else:
+            self._prepare_dataset(split_tag)
+
+    def _locate_imgs_dir(self):
+        candidates = ["imgs", "Images", "images", "RSICD_images"]
+        for cand in candidates:
+            p = os.path.join(self.root, cand)
+            if os.path.exists(p) and os.path.isdir(p):
+                return p
+        raise FileNotFoundError(
+            f"[Dataset 错误] 未在 {self.root} 下找到图像目录！请确保将 RSICD 图像解压至 {self.root}/imgs 下。"
+        )
+
+    def _locate_meta_file(self):
+        candidates = ["dataset_rsicd.json", "dataset.json", "captions.json"]
+        for cand in candidates:
+            p = os.path.join(self.root, cand)
+            if os.path.exists(p) and os.path.isfile(p):
+                return p
+        raise FileNotFoundError(
+            f"[Dataset 错误] 未在 {self.root} 下找到标注文件！请确保将 dataset_rsicd.json 放置在 {self.root}/ 下。"
+        )
+
+    def _prepare_dataset(self, split_tag):
+        imgs_dir = self._locate_imgs_dir()
+        captions_path = self._locate_meta_file()
+
+        print(f"[RSICD] 正在解析标注文件并应用关键词掩码: {captions_path}...")
+        with open(captions_path, 'r', encoding='utf-8') as f:
+            meta = json.load(f)
+
+        caption_map = {}
+        all_masked_captions = []
+        filename_to_split = {}
+
+        images_list = meta.get("images", [])
+        for item in images_list:
+            fname = os.path.basename(item.get("filename", "")).lower()
+            item_split = item.get("split", "train").lower()
+            filename_to_split[fname] = item_split
+            sents = []
+            for s in item.get("sentences", []):
+                raw = s.get("raw", "").strip()
+                if raw:
+                    masked_sent = mask_caption(raw)
+                    sents.append(masked_sent)
+                    all_masked_captions.append(masked_sent)
+            if fname and sents:
+                caption_map[fname] = sents
+
+        print(f"[RSICD] 标注映射建立完毕，匹配图像条目: {len(caption_map)}")
+        vocab = build_vocab_from_texts(all_masked_captions, vocab_size=self.vocab_size)
+
+        class_to_idx = {cls_name.lower(): idx for idx, cls_name in enumerate(self.CLASSES)}
+
+        # 扫描图像目录并匹配类别
+        all_images = []
+        all_captions = []
+        all_labels = []
+
+        valid_exts = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
+        matched_files_per_class = {c: [] for c in self.CLASSES}
+
+        for fname in os.listdir(imgs_dir):
+            base, ext = os.path.splitext(fname)
+            if ext.lower() not in valid_exts:
+                continue
+
+            # 从文件名中匹配类别名称 (例如 airport_1.jpg -> airport)
+            fname_clean = base.lower().split("_")[0]
+            if fname_clean in class_to_idx:
+                target_cls = fname_clean
+            else:
+                # 模糊子串匹配
+                target_cls = None
+                for c in self.CLASSES:
+                    if c in base.lower():
+                        target_cls = c
+                        break
+            if target_cls is not None:
+                matched_files_per_class[target_cls].append(fname)
+
+        rng = np.random.default_rng(42)
+        target_train_split = self.train
+
+        for cls_name in self.CLASSES:
+            flist = sorted(matched_files_per_class[cls_name])
+            if not flist:
+                continue
+            rng.shuffle(flist)
+            n_train = max(1, int(len(flist) * 0.8))
+            chosen_files = flist[:n_train] if target_train_split else flist[n_train:]
+
+            cls_idx = class_to_idx[cls_name]
+            for f in chosen_files:
+                f_lower = f.lower()
+                sents = caption_map.get(f_lower)
+                caption_text = sents[0] if sents else f"remote sensing aerial view of {cls_name}"
+                img_path = os.path.join(imgs_dir, f)
+
+                try:
+                    with Image.open(img_path) as img:
+                        img_resized = img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR)
+                        all_images.append(np.asarray(img_resized, dtype=np.uint8))
+                        all_labels.append(cls_idx)
+                        all_captions.append(caption_text)
+                except Exception as e:
+                    continue
+
+        if len(all_images) == 0:
+            raise RuntimeError(f"[RSICD 错误] 在 {imgs_dir} 中未匹配到任何有效图像，请检查图像文件是否已放置！")
+
+        self.images = np.array(all_images, dtype=np.uint8)
+        self.targets = np.array(all_labels, dtype=np.int64)
+        token_list = [tokenize_caption(c, vocab, self.seq_len) for c in all_captions]
+        self.tokens = torch.stack(token_list)
+
+        np.savez(self.cache_path, images=self.images, targets=self.targets, tokens=self.tokens.numpy())
+        print(f"[RSICD] 缓存已构建并保存: {self.cache_path} ({split_tag} 样本数: {len(self.targets)}, 类别数: {self.num_classes})")
+
+    def __len__(self):
+        return len(self.targets)
+
+    def __getitem__(self, idx):
+        img = Image.fromarray(self.images[idx])
+        if self.transform is not None:
+            img = self.transform(img)
+        return (img, self.tokens[idx]), int(self.targets[idx])
+
 def split_data_dmfl(targets, num_sbs, clients_per_sbs, inner_client_iid, rng=None):
     if rng is None:
         rng = np.random.default_rng(42)
@@ -252,18 +413,34 @@ def get_dataloaders(config):
         transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
     ])
 
-    root_dir = config.get("data_dir", "./data/uav_aer")
-    train_ds = UAVAERDataset(
-        root=root_dir, train=True, transform=train_transform,
-        seq_len=config.get("text_seq_len", 24),
-        vocab_size=config.get("text_vocab_size", 2500)
-    )
-    test_ds = UAVAERDataset(
-        root=root_dir, train=False, transform=test_transform,
-        seq_len=config.get("text_seq_len", 24),
-        vocab_size=config.get("text_vocab_size", 2500)
-    )
+    dataset_name = str(config.get("dataset", "UAV-AER")).upper()
+
+    if "RSICD" in dataset_name:
+        root_dir = config.get("data_dir", "./data/rsicd")
+        train_ds = RSICDDataset(
+            root=root_dir, train=True, transform=train_transform,
+            seq_len=config.get("text_seq_len", 24),
+            vocab_size=config.get("text_vocab_size", 2500)
+        )
+        test_ds = RSICDDataset(
+            root=root_dir, train=False, transform=test_transform,
+            seq_len=config.get("text_seq_len", 24),
+            vocab_size=config.get("text_vocab_size", 2500)
+        )
+    else:
+        root_dir = config.get("data_dir", "./data/uav_aer")
+        train_ds = UAVAERDataset(
+            root=root_dir, train=True, transform=train_transform,
+            seq_len=config.get("text_seq_len", 24),
+            vocab_size=config.get("text_vocab_size", 2500)
+        )
+        test_ds = UAVAERDataset(
+            root=root_dir, train=False, transform=test_transform,
+            seq_len=config.get("text_seq_len", 24),
+            vocab_size=config.get("text_vocab_size", 2500)
+        )
     num_classes = train_ds.num_classes
+    config["num_classes"] = num_classes  # 自动同步真实类别数至 config，实现完全自动容错
 
     targets = np.asarray(train_ds.targets)
     inner_client_iid = config.get("inner_client_iid", 0.2)

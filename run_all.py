@@ -35,10 +35,6 @@ def execute_experiment(algo_name, config, run_func, initial_state):
             print(f"[{algo_name}] 命中历史运行缓存，直接加载。")
             return cached_data
 
-    print(f"\n=======================================================")
-    print(f"   开始执行算法: {algo_name} ({config['dataset']})")
-    print(f"=======================================================")
-
     seed = config.get("seed", 42)
     set_deterministic_seed(seed)
     train_loaders, test_loader, num_classes = get_dataloaders(config)

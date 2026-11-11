@@ -408,7 +408,7 @@ def plot_three_evaluation_figures(static_data, opt_history, save_dir="result"):
     os.makedirs(png_dir, exist_ok=True)
     os.makedirs(pdf_dir, exist_ok=True)
 
-    setup_plot_style(font_family='Times New Roman', font_size=13)
+    setup_plot_style(font_family='Times New Roman', font_size=14)
     timestamp = time.strftime("%Y%m%d_%H%M%S")
 
     rounds = np.array(opt_history["rounds"])
@@ -435,8 +435,8 @@ def plot_three_evaluation_figures(static_data, opt_history, save_dir="result"):
                           label=f'Top-1 Acc - Static Baseline (Final: {b_top1[-1]:.1f}%)')
     line_acc_a = ax1.plot(rounds, a_top1, color='#2ca02c', linestyle='-', lw=2.6,
                           label=f'Top-1 Acc - Multimodal Lyapunov (Final: {a_top1[-1]:.1f}%)')
-    ax1.set_xlabel('Global Rounds', fontsize=13, color='black')
-    ax1.set_ylabel('Top-1 Accuracy (%)', color='black', fontsize=13)
+    ax1.set_xlabel('Global Rounds', fontsize=16, color='black')
+    ax1.set_ylabel('Top-1 Accuracy (%)', color='black', fontsize=16)
     ax1.tick_params(axis='x', labelcolor='black')
     ax1.tick_params(axis='y', labelcolor='black')
     ax1.set_xlim(left=0, right=max_r)
@@ -450,7 +450,7 @@ def plot_three_evaluation_figures(static_data, opt_history, save_dir="result"):
                                label=f'Cum. Latency - Static Baseline (Total: {b_cum_lat[-1]:.0f}s)')
     line_lat_a = ax1_twin.plot(rounds, a_cum_lat, color='#ff7f0e', linestyle='-', lw=2.5,
                                label=f'Cum. Latency - Multimodal Lyapunov (Total: {a_cum_lat[-1]:.0f}s, -{pct_saved:.1f}%)')
-    ax1_twin.set_ylabel('Cumulative Latency (s)', color='black', fontsize=13)
+    ax1_twin.set_ylabel('Cumulative Latency (s)', color='black', fontsize=16)
     ax1_twin.tick_params(axis='y', labelcolor='black')
     ax1_twin.set_ylim(bottom=0.0)
 
@@ -463,7 +463,7 @@ def plot_three_evaluation_figures(static_data, opt_history, save_dir="result"):
     lines_lat, labels_lat = ax1_twin.get_legend_handles_labels()
     ax1.legend(lines_acc + lines_lat, labels_acc + labels_lat, loc='lower right', framealpha=0.9)
 
-    ax1.set_title('Top-1 Accuracy and Cumulative Latency Trends', fontsize=14, pad=12, color='black')
+    ax1.set_title('Top-1 Accuracy and Cumulative Latency Trends', fontsize=17, pad=12, color='black')
 
     plt.tight_layout()
     plt.savefig(os.path.join(png_dir, f"fig1_multimodal_lyapunov_comparison_{timestamp}.png"), dpi=300, bbox_inches='tight')
@@ -483,7 +483,7 @@ def plot_three_evaluation_figures(static_data, opt_history, save_dir="result"):
         ma_lat = np.convolve(round_latency, np.ones(w) / w, mode='valid')
         ax2_1.plot(rounds[w - 1:], ma_lat, color='#d62728', lw=2.5, label=f'Moving Avg ({w} rounds)')
     ax2_1.axhline(y=target_lat, color='black', linestyle='--', lw=2.0, label=rf'Target $T^{{target}}_{{avg}}={target_lat:.2f}$s')
-    ax2_1.set_xlabel('Global Communication Rounds')
+    ax2_1.set_xlabel('Global Rounds')
     ax2_1.set_ylabel('Round Latency (s)')
     ax2_1.set_title('Per-Round Latency Tracking')
     ax2_1.set_xlim(left=0, right=max_r)
@@ -491,7 +491,7 @@ def plot_three_evaluation_figures(static_data, opt_history, save_dir="result"):
     ax2_1.legend(loc='upper right')
 
     ax2_2.plot(rounds, queue_Q, color='#9467bd', lw=2.2, label=r'Virtual Queue Backlog $Q(r)$')
-    ax2_2.set_xlabel('Global Communication Rounds')
+    ax2_2.set_xlabel('Global Rounds')
     ax2_2.set_ylabel(r'Queue Backlog $Q(r)$')
     ax2_2.set_title('Lyapunov Virtual Queue Stability')
     ax2_2.set_xlim(left=0, right=max_r)
@@ -516,7 +516,7 @@ def plot_three_evaluation_figures(static_data, opt_history, save_dir="result"):
         ma_stragglers = np.convolve(dyn_stragglers, np.ones(w) / w, mode='valid')
         ax3_1.plot(rounds[w - 1:], ma_stragglers, color='#008b8b', lw=2.5, label=f'Moving Avg ({w} rounds)')
     ax3_1.axhline(y=50.0, color='#d62728', linestyle='--', lw=2.0, label='Static 50% Straggler Baseline')
-    ax3_1.set_xlabel('Global Communication Rounds')
+    ax3_1.set_xlabel('Global Rounds')
     ax3_1.set_ylabel('Straggler Ratio (%)')
     ax3_1.set_title('Dynamic Straggler Ratio Variation')
     ax3_1.set_xlim(left=0, right=max_r)
@@ -527,7 +527,7 @@ def plot_three_evaluation_figures(static_data, opt_history, save_dir="result"):
     ax3_2.plot(rounds, avg_tau, color='#ff7f0e', lw=2.0, label=r'Adaptive Deadline $\tau^*$ (s)')
     ax3_2_twin = ax3_2.twinx()
     ax3_2_twin.plot(rounds, avg_I, color='#bcbd22', lw=2.0, linestyle='-.', label=r'Adaptive Multimodal LRMC $I^*$')
-    ax3_2.set_xlabel('Global Communication Rounds')
+    ax3_2.set_xlabel('Global Rounds')
     ax3_2.set_ylabel(r'Communication Timeout $\tau^*$ (s)')
     ax3_2_twin.set_ylabel(r'Computation Iterations $I^*$')
     ax3_2.set_title('Coordinated Decisions Driving Elastic Trade-off')

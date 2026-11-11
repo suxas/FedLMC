@@ -2,12 +2,11 @@ import torch
 
 def get_base_config():
     return {
-        # 数据集与任务配置
-        "dataset": "UAV-AER",
-        "num_classes": 21,
+        # 数据集与任务配置 (可选: "UAV-AER" 或 "RSICD")
+        "dataset": "RSICD",
         "text_seq_len": 24,
         "text_vocab_size": 2500,
-        "global_rounds": 100,
+        "global_rounds": 300,
         "num_sbs": 3,
         "clients_per_sbs": 10,
         "seed": 42,
@@ -55,5 +54,5 @@ def get_base_config():
 
         # 模型验证评估配置
         "eval_batch_size": 64,
-        "use_cache": False,
+        "use_cache": True,
     }

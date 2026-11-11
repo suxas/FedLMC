@@ -216,7 +216,7 @@ def run_single_ablation_flow(variant_name, switches, config, train_loaders, test
             cluster_round_times.append(t_win + t_lrmc)
 
             delta_matrix, straggler_ids, _ = sbs.collect_gradients(
-                cluster_clients, global_state_dict, round_idx
+                cluster_clients, global_state_dict, round_idx, tau_override=t_win
             )
             completed_matrix = sbs.lrmc_complete(delta_matrix, round_idx=round_idx)
             cluster_sum_grad, sbs_samples = sbs.intra_cluster_aggregate(
@@ -264,7 +264,7 @@ def plot_progressive_ablation(results_dict, save_dir="result"):
     os.makedirs(png_dir, exist_ok=True)
     os.makedirs(pdf_dir, exist_ok=True)
 
-    setup_plot_style(font_family='Times New Roman', font_size=13)
+    setup_plot_style(font_family='Times New Roman', font_size=14)
     timestamp = time.strftime("%Y%m%d_%H%M%S")
 
     # 规范色盘与阶梯线型（自深绿基准逐步褪色弱化）
@@ -381,7 +381,6 @@ def print_progressive_summary(results_dict):
 
 if __name__ == "__main__":
     base_config = get_base_config()
-    base_config["global_rounds"] = 100
     set_deterministic_seed(base_config.get("seed", 42))
 
     train_loaders, test_loader, num_classes = get_dataloaders(base_config)
