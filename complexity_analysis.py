@@ -1,7 +1,7 @@
 """
 complexity_analysis.py
 
-针对 Proposed (MD-LRMC-FL) 与各基线算法 (FedAvg, FedAT, SALF, ModDrop-FedAvg, FedGC)
+针对 Proposed 与各基线算法 (FedAT, SALF, ModDrop-FedAvg, FedGC)
 在边缘基站端 (SBS) 计算扩展性、客户端端侧计算负载以及集群上行通信开销三个核心维度进行比较。
 分别独立输出三个子图 (PNG 300 DPI + 矢量 PDF)，严格符合 IEEE 顶级期刊排版规范。
 """
@@ -16,9 +16,9 @@ def setup_academic_style(font_family='Times New Roman', font_size=13):
         'font.family': 'serif',
         'font.serif': [font_family, 'DejaVu Serif', 'Times New Roman'],
         'font.size': font_size,
-        'axes.labelsize': font_size + 3,
+        'axes.labelsize': font_size + 5,
         'axes.titlesize': font_size + 3,
-        'legend.fontsize': font_size,
+        'legend.fontsize': font_size + 2,
         'xtick.labelsize': font_size,
         'ytick.labelsize': font_size,
         'lines.linewidth': 2.2,
@@ -54,7 +54,7 @@ def get_complexity_metrics(K_values=None, I_max=30):
     D_samples = 50
     client_train_flops = 3 * E_ep * D_samples * d
     
-    algos = ["FedAvg", "FedAT", "SALF", "ModDrop", "FedGC", "Proposed (Ours)"]
+    algos = ["FedAT", "SALF", "ModDrop-FedAvg", "FedGC", "Proposed"]
     sbs_flops = {algo: [] for algo in algos}
     sbs_flops["Direct SVD (Unaccelerated)"] = []
     
@@ -63,16 +63,15 @@ def get_complexity_metrics(K_values=None, I_max=30):
         direct_svd = I_max * (K * (d_v ** 2)) + K * d
         fedgc_ops = K * d * 3
         salf_ops = K * d * 2
+        # ModDrop-FedAvg: 活跃节点全量梯度累加 + 掉队节点非视觉模块 (d_t + d_c) 掩码加权累加与归一化
         moddrop_ops = K * d * 1.5
-        fedavg_ops = K * d
         fedat_ops = K * d * 1.2
         
-        sbs_flops["Proposed (Ours)"].append(gram_evd)
+        sbs_flops["Proposed"].append(gram_evd)
         sbs_flops["Direct SVD (Unaccelerated)"].append(direct_svd)
         sbs_flops["FedGC"].append(fedgc_ops)
         sbs_flops["SALF"].append(salf_ops)
-        sbs_flops["ModDrop"].append(moddrop_ops)
-        sbs_flops["FedAvg"].append(fedavg_ops)
+        sbs_flops["ModDrop-FedAvg"].append(moddrop_ops)
         sbs_flops["FedAT"].append(fedat_ops)
         
     for k in sbs_flops:
@@ -86,7 +85,7 @@ def plot_sbs_computational_scaling(save_dir, K_values, sbs_flops, colors, marker
     """
     fig, ax = plt.subplots(figsize=(7, 5))
     
-    order = ["Direct SVD (Unaccelerated)", "Proposed (Ours)", "FedGC", "SALF", "FedAT", "FedAvg"]
+    order = ["Direct SVD (Unaccelerated)", "Proposed", "FedGC", "SALF", "ModDrop-FedAvg", "FedAT"]
     for algo in order:
         y_val = sbs_flops[algo] / 1e9  # GFLOPs
         ax.plot(K_values, y_val, label=algo, color=colors[algo], 
@@ -96,18 +95,18 @@ def plot_sbs_computational_scaling(save_dir, K_values, sbs_flops, colors, marker
     ax.set_ylim(1e-3, 5e7)  # 扩展纵轴上限，彻底避免图例遮挡高位曲线与标注
     ax.set_xlabel("Clients per SBS ($K$)")
     ax.set_ylabel("SBS Computation Cost (GFLOPs)")
-    ax.set_title("SBS Computation Cost vs. Cluster Scale")
     ax.grid(True)
-    # 放置在右下角空白区，远离左上方 Direct SVD 曲线以及中间 Proposed 曲线
-    ax.legend(frameon=True, facecolor='white', framealpha=0.92, loc='lower right', edgecolor='#cccccc')
+    # 放置在右侧中部空白区（位于 Direct SVD 与 Proposed 曲线之间），并采用全透明背景，避免遮挡曲线与标注
+    ax.legend(frameon=False, loc='center right', bbox_to_anchor=(0.99, 0.63),
+              fontsize=13.5, labelspacing=0.35)
     
     # 标注 Proposed 相对于直接 SVD 的加速比
-    speedup = sbs_flops["Direct SVD (Unaccelerated)"][1] / sbs_flops["Proposed (Ours)"][1]
+    speedup = sbs_flops["Direct SVD (Unaccelerated)"][1] / sbs_flops["Proposed"][1]
     ax.annotate(f"Dual-Gram Acceleration\nSpeedup $\\approx {speedup:.1e}\\times$", 
-                xy=(10, sbs_flops["Proposed (Ours)"][1] / 1e9), 
+                xy=(10, sbs_flops["Proposed"][1] / 1e9), 
                 xytext=(6.5, 3e2),
                 arrowprops=dict(facecolor='black', shrink=0.08, width=1.2, headwidth=6),
-                fontweight='bold', color=colors["Proposed (Ours)"])
+                fontweight='bold', color=colors["Proposed"])
     
     plt.tight_layout()
     out_png = os.path.join(save_dir, "fig_complexity_sbs_scaling.png").replace('\\', '/')
@@ -130,16 +129,15 @@ def plot_client_onboard_load(save_dir, d_t, d_c, client_train_flops, colors):
     
     labels = [
         "Active Client\n(All Methods)",
-        "ModDrop\n(Straggler)",
+        "ModDrop-FedAvg\n(Straggler)",
         "SALF / FedGC\n(Straggler)",
         "Proposed\n(Straggler Recon)"
     ]
     gflops_compare = [normal_client_gflops, moddrop_straggler_gflops, normal_client_gflops, 0.0]
-    bar_colors = ["#7f7f7f", colors["ModDrop"], colors["SALF"], colors["Proposed (Ours)"]]
+    bar_colors = ["#7f7f7f", colors["ModDrop-FedAvg"], colors["SALF"], colors["Proposed"]]
     
     bars = ax.bar(labels, gflops_compare, color=bar_colors, edgecolor='black', linewidth=1.2, width=0.52)
     ax.set_ylabel("Computation Cost (GFLOPs)")
-    ax.set_title("Computation Cost per UAV")
     ax.grid(axis='y')
     ax.set_ylim(0, max(gflops_compare) * 1.18)
     
@@ -172,21 +170,19 @@ def plot_uplink_communication_cost(save_dir, d, d_t, d_c, colors):
     mb_factor = 1024 * 1024
     
     comm_mb = {
-        "FedAvg": (5 * d * bytes_per_param) / mb_factor,
         "FedAT": (5 * d * bytes_per_param + 5 * 0.5 * d * bytes_per_param) / mb_factor,
         "SALF": (5 * d * bytes_per_param + 5 * 0.35 * d * bytes_per_param) / mb_factor,
-        "ModDrop": (5 * d * bytes_per_param + 5 * (d_t + d_c) * bytes_per_param) / mb_factor,
+        "ModDrop-FedAvg": (5 * d * bytes_per_param + 5 * (d_t + d_c) * bytes_per_param) / mb_factor,
         "FedGC": (5 * d * bytes_per_param) / mb_factor,
         "Proposed": (5 * d * bytes_per_param) / mb_factor,
     }
     
     algos = list(comm_mb.keys())
     values = [comm_mb[a] for a in algos]
-    bar_colors = [colors[a if a != "Proposed" else "Proposed (Ours)"] for a in algos]
+    bar_colors = [colors[a] for a in algos]
     
     bars = ax.bar(algos, values, color=bar_colors, edgecolor='black', linewidth=1.2, width=0.55, alpha=0.88)
     ax.set_ylabel("Uplink Communication Cost per SBS (MB)")
-    ax.set_title("Total Uplink Communication Cost (50% Stragglers)")
     ax.grid(axis='y')
     ax.set_ylim(0, max(values) * 1.18)
     
@@ -216,21 +212,19 @@ def generate_all_complexity_figures(save_dir="result/complexity"):
     K_values, sbs_flops, d_v, d_t, d_c, d, client_train_flops = get_complexity_metrics()
     
     colors = {
-        "Proposed (Ours)": "#2ca02c",            # 绿色 (对齐 run_all / plotter Proposed)
-        "FedGC": "#d62728",                      # 红色 (对齐 run_all / plotter FedGC)
-        "ModDrop": "#bcbd22",                    # 黄色 / 橄榄黄 (对齐 run_all / plotter ModDrop-FedAvg)
-        "SALF": "#ff7f0e",                       # 橙色 (对齐 run_all / plotter SALF)
         "FedAT": "#9467bd",                      # 紫色 (对齐 run_all / plotter FedAT)
-        "FedAvg": "#7f7f7f",                     # 灰色
+        "SALF": "#ff7f0e",                       # 橙色 (对齐 run_all / plotter SALF)
+        "ModDrop-FedAvg": "#bcbd22",             # 橄榄黄 (对齐 run_all / plotter ModDrop-FedAvg)
+        "FedGC": "#d62728",                      # 红色 (对齐 run_all / plotter FedGC)
+        "Proposed": "#2ca02c",                   # 绿色 (对齐 run_all / plotter Proposed)
         "Direct SVD (Unaccelerated)": "#8c564b"  # 棕褐色对比
     }
     markers = {
-        "FedAvg": "x",
-        "FedAT": "^",
+        "FedAT": "o",
         "SALF": "s",
-        "ModDrop": "D",
-        "FedGC": "v",
-        "Proposed (Ours)": "o",
+        "ModDrop-FedAvg": "^",
+        "FedGC": "D",
+        "Proposed": "v",
         "Direct SVD (Unaccelerated)": "*"
     }
     

@@ -1,5 +1,7 @@
 import os
 import time
+import glob
+import json
 import copy
 import random
 import numpy as np
@@ -13,7 +15,18 @@ from nodes.models import FederatedModel
 from nodes.edges import EdgeSBS
 from nodes.server import CloudServer
 from utils.dataset import get_dataloaders
+from utils.logger import ExperimentLogger
 from utils.plotter import setup_plot_style, smooth_curve
+
+# ==================== 绘图字号统一配置区 ====================
+PLOT_FONT_CONFIG = {
+    "font_family": "Times New Roman",
+    "title_fontsize": 24,       # 图片标题字号 (原为 17)
+    "label_fontsize": 24,       # 横纵坐标轴标题字号 (原为 20, +2)
+    "tick_fontsize": 20,        # 横纵坐标刻度数字字号 (原为 14)
+    "legend_fontsize": 20,      # 图例字号 (原为 16, +2)
+}
+# ==========================================================
 
 def set_deterministic_seed(seed=42):
     random.seed(seed)
@@ -227,6 +240,23 @@ def compute_static_baseline_latencies(config, clients, controller):
         static_round_latencies.append(round_t)
     return static_round_latencies
 
+def _load_latest_cached_json(log_dir, total_rounds=None):
+    """从指定缓存目录加载最新的 JSON 缓存数据（优先匹配相同轮次）"""
+    if not os.path.exists(log_dir):
+        return None, None
+    pattern = os.path.join(log_dir, f"{total_rounds}_*.json") if total_rounds is not None else os.path.join(log_dir, "*.json")
+    candidates = glob.glob(pattern)
+    if not candidates and total_rounds is not None:
+        candidates = glob.glob(os.path.join(log_dir, "*.json"))
+    if not candidates:
+        return None, None
+    latest_file = max(candidates, key=os.path.getmtime)
+    try:
+        with open(latest_file, "r", encoding="utf-8") as f:
+            return json.load(f), latest_file
+    except Exception:
+        return None, None
+
 def get_static_proposed_data(config, num_classes, shared_initial_state, controller):
     total_rounds = config['global_rounds']
     master_seed = config.get("seed", 42)
@@ -240,29 +270,55 @@ def get_static_proposed_data(config, num_classes, shared_initial_state, controll
     ]
     static_round_latencies = compute_static_baseline_latencies(config, clients_static, controller)
 
-    print("\n=======================================================")
-    print("   [Optimizer] 正在重新执行静态 Proposed 基准实机训练...")
-    print("=======================================================")
-    from main import run_proposed
-    static_cfg = copy.deepcopy(config)
-    res = run_proposed(
-        static_cfg,
-        train_loaders=train_loaders_static,
-        test_loader=test_loader_static,
-        num_classes=num_classes,
-        initial_state=copy.deepcopy(shared_initial_state)
-    )
+    res = None
+    if config.get("use_cache", True):
+        static_cfg_check = copy.deepcopy(config)
+        static_cfg_check["algo_name"] = "Proposed"
+        logger = ExperimentLogger(static_cfg_check, base_dir="result")
+        res = logger.check_existing_data()
+        if res is not None:
+            print(f"\n[Optimizer] 命中静态 Proposed 精确配置缓存 (hash={logger.config_hash})，直接加载。")
+        else:
+            res, latest_path = _load_latest_cached_json(os.path.join("result", "logs", "Proposed"), total_rounds=total_rounds)
+            if res is not None:
+                print(f"\n[Optimizer] 已加载最新的静态 Proposed 缓存数据: {latest_path}")
+
+    if res is None:
+        print("\n=======================================================")
+        print("   [Optimizer] 未找到缓存，正在重新执行静态 Proposed 基准实机训练...")
+        print("=======================================================")
+        from main import run_proposed
+        static_cfg = copy.deepcopy(config)
+        res = run_proposed(
+            static_cfg,
+            train_loaders=train_loaders_static,
+            test_loader=test_loader_static,
+            num_classes=num_classes,
+            initial_state=copy.deepcopy(shared_initial_state)
+        )
+
+    eff_rounds = min(total_rounds, len(res.get("top1", [])))
     return {
-        "rounds": list(range(1, total_rounds + 1)),
-        "top1": res.get("top1", []),
-        "top5": res.get("top5", []),
-        "f1": res.get("f1", []),
-        "loss": res.get("loss", []),
-        "round_latency": static_round_latencies[:total_rounds],
-        "cum_latency": list(np.cumsum(static_round_latencies[:total_rounds]))
+        "rounds": list(range(1, eff_rounds + 1)),
+        "top1": res.get("top1", [])[:eff_rounds],
+        "top5": res.get("top5", [])[:eff_rounds],
+        "f1": res.get("f1", [])[:eff_rounds],
+        "loss": res.get("loss", [])[:eff_rounds],
+        "round_latency": static_round_latencies[:eff_rounds],
+        "cum_latency": list(np.cumsum(static_round_latencies[:eff_rounds]))
     }
 
 def run_multimodal_lyapunov_proposed(config, target_latency=None, weight_v=None):
+    total_rounds = config['global_rounds']
+    lyapunov_log_dir = os.path.join("result", "logs", "Lyapunov")
+    os.makedirs(lyapunov_log_dir, exist_ok=True)
+
+    if config.get("use_cache", True):
+        cached_bundle, latest_lya_path = _load_latest_cached_json(lyapunov_log_dir, total_rounds=total_rounds)
+        if cached_bundle is not None and "static_data" in cached_bundle and "opt_history" in cached_bundle:
+            print(f"\n[Optimizer] 已直接加载最新的 Lyapunov 完整缓存数据重新跑图: {latest_lya_path}")
+            return cached_bundle["static_data"], cached_bundle["opt_history"]
+
     master_seed = config.get("seed", 42)
     set_deterministic_seed(master_seed)
 
@@ -400,15 +456,39 @@ def run_multimodal_lyapunov_proposed(config, target_latency=None, weight_v=None)
             Q=f"{current_Q:.2f}"
         )
 
+    cache_path = os.path.join(lyapunov_log_dir, f"{total_rounds}_{time.strftime('%Y%m%d_%H%M%S')}.json")
+    try:
+        with open(cache_path, "w", encoding="utf-8") as f:
+            json.dump({"static_data": static_data, "opt_history": opt_history}, f, indent=4)
+        print(f"\n[Optimizer] Lyapunov 优化结果已缓存至: {cache_path}")
+    except Exception as e:
+        print(f"\n[Optimizer] 缓存保存失败: {e}")
+
     return static_data, opt_history
 
-def plot_three_evaluation_figures(static_data, opt_history, save_dir="result"):
+def plot_three_evaluation_figures(static_data, opt_history, save_dir="result", font_cfg=None):
+    if font_cfg is None:
+        font_cfg = PLOT_FONT_CONFIG
+
+    font_family = font_cfg.get("font_family", "Times New Roman")
+    title_fs = font_cfg.get("title_fontsize", 22)
+    label_fs = font_cfg.get("label_fontsize", 22)
+    tick_fs = font_cfg.get("tick_fontsize", 17)
+    legend_fs = font_cfg.get("legend_fontsize", 18)
+
     png_dir = os.path.join(save_dir, "png")
     pdf_dir = os.path.join(save_dir, "pdf")
     os.makedirs(png_dir, exist_ok=True)
     os.makedirs(pdf_dir, exist_ok=True)
 
-    setup_plot_style(font_family='Times New Roman', font_size=14)
+    setup_plot_style(font_family=font_family, font_size=tick_fs)
+    plt.rcParams.update({
+        'axes.titlesize': title_fs,
+        'axes.labelsize': label_fs,
+        'xtick.labelsize': tick_fs,
+        'ytick.labelsize': tick_fs,
+        'legend.fontsize': legend_fs,
+    })
     timestamp = time.strftime("%Y%m%d_%H%M%S")
 
     rounds = np.array(opt_history["rounds"])
@@ -432,13 +512,13 @@ def plot_three_evaluation_figures(static_data, opt_history, save_dir="result"):
 
     # 左轴: Top-1 精度演进曲线 (对比基准与优化后)
     line_acc_b = ax1.plot(rounds, b_top1, color='#1f77b4', linestyle='--', lw=2.4,
-                          label=f'Top-1 Acc - Static Baseline (Final: {b_top1[-1]:.1f}%)')
+                          label='Top-1 Acc - Proposed')
     line_acc_a = ax1.plot(rounds, a_top1, color='#2ca02c', linestyle='-', lw=2.6,
-                          label=f'Top-1 Acc - Multimodal Lyapunov (Final: {a_top1[-1]:.1f}%)')
-    ax1.set_xlabel('Global Rounds', fontsize=16, color='black')
-    ax1.set_ylabel('Top-1 Accuracy (%)', color='black', fontsize=16)
-    ax1.tick_params(axis='x', labelcolor='black')
-    ax1.tick_params(axis='y', labelcolor='black')
+                          label='Top-1 Acc - Lyapunov-Proposed')
+    ax1.set_xlabel('Global Rounds', fontsize=label_fs, color='black')
+    ax1.set_ylabel('Top-1 Accuracy (%)', color='black', fontsize=label_fs)
+    ax1.tick_params(axis='x', labelcolor='black', labelsize=tick_fs)
+    ax1.tick_params(axis='y', labelcolor='black', labelsize=tick_fs)
     ax1.set_xlim(left=0, right=max_r)
     ax1.set_ylim(bottom=0.0, top=105.0)
     ax1.grid(True, linestyle='--', alpha=0.45)
@@ -447,11 +527,11 @@ def plot_three_evaluation_figures(static_data, opt_history, save_dir="result"):
     lat_saved = b_cum_lat[-1] - a_cum_lat[-1]
     pct_saved = (lat_saved / b_cum_lat[-1]) * 100.0 if b_cum_lat[-1] > 0 else 0.0
     line_lat_b = ax1_twin.plot(rounds, b_cum_lat, color='#d62728', linestyle='--', lw=2.2,
-                               label=f'Cum. Latency - Static Baseline (Total: {b_cum_lat[-1]:.0f}s)')
+                               label='Cum. Latency - Proposed')
     line_lat_a = ax1_twin.plot(rounds, a_cum_lat, color='#ff7f0e', linestyle='-', lw=2.5,
-                               label=f'Cum. Latency - Multimodal Lyapunov (Total: {a_cum_lat[-1]:.0f}s, -{pct_saved:.1f}%)')
-    ax1_twin.set_ylabel('Cumulative Latency (s)', color='black', fontsize=16)
-    ax1_twin.tick_params(axis='y', labelcolor='black')
+                               label='Cum. Latency - Lyapunov-Proposed')
+    ax1_twin.set_ylabel('Cumulative Latency (s)', color='black', fontsize=label_fs)
+    ax1_twin.tick_params(axis='y', labelcolor='black', labelsize=tick_fs)
     ax1_twin.set_ylim(bottom=0.0)
 
     # 填充时延节省区间，直观体现时延缩短效益
@@ -461,13 +541,62 @@ def plot_three_evaluation_figures(static_data, opt_history, save_dir="result"):
     # 合并双轴图例并置于适宜位置
     lines_acc, labels_acc = ax1.get_legend_handles_labels()
     lines_lat, labels_lat = ax1_twin.get_legend_handles_labels()
-    ax1.legend(lines_acc + lines_lat, labels_acc + labels_lat, loc='lower right', framealpha=0.9)
-
-    ax1.set_title('Top-1 Accuracy and Cumulative Latency Trends', fontsize=17, pad=12, color='black')
+    ax1_twin.legend(lines_acc + lines_lat, labels_acc + labels_lat,
+                    loc='lower right', framealpha=0.92, facecolor='white',
+                    fontsize=legend_fs, labelspacing=0.25, borderpad=0.3, handlelength=1.8)
 
     plt.tight_layout()
     plt.savefig(os.path.join(png_dir, f"fig1_multimodal_lyapunov_comparison_{timestamp}.png"), dpi=300, bbox_inches='tight')
     plt.savefig(os.path.join(pdf_dir, f"fig1_multimodal_lyapunov_comparison_{timestamp}.pdf"), dpi=300, bbox_inches='tight')
+    plt.close()
+
+    # 图 1b: 时间维度的精度对比图 (横坐标为累计时间，纵坐标为精度)
+    def _clip_series_to_time(t_arr, y_arr, max_t):
+        mask = t_arr <= max_t
+        t_clip = t_arr[mask]
+        y_clip = y_arr[mask]
+        if len(t_clip) == 0 or t_clip[-1] < max_t - 1e-9:
+            y_end = float(np.interp(max_t, t_arr, y_arr))
+            t_clip = np.append(t_clip, max_t)
+            y_clip = np.append(y_clip, y_end)
+        return t_clip, y_clip
+
+    common_max_t = float(min(b_cum_lat[-1], a_cum_lat[-1], 450.0))
+    b_t_acc, b_acc_clip = _clip_series_to_time(b_cum_lat, b_top1, common_max_t)
+    a_t_acc, a_acc_clip = _clip_series_to_time(a_cum_lat, a_top1, common_max_t)
+
+    fig1b, ax1b = plt.subplots(figsize=(11, 6.5))
+
+    # 相同累计时间下的 Top-1 精度演进曲线
+    ax1b.plot(b_t_acc, b_acc_clip, color='#1f77b4', linestyle='--', lw=2.4,
+              label='Top-1 Acc - Proposed')
+    ax1b.plot(a_t_acc, a_acc_clip, color='#2ca02c', linestyle='-', lw=2.6,
+              label='Top-1 Acc - Lyapunov-Proposed')
+
+    t_acc_start = float(max(b_cum_lat[0], a_cum_lat[0]))
+    if common_max_t > t_acc_start:
+        t_acc_grid = np.linspace(t_acc_start, common_max_t, 400)
+        b_acc_grid = np.interp(t_acc_grid, b_cum_lat, b_top1)
+        a_acc_grid = np.interp(t_acc_grid, a_cum_lat, a_top1)
+        if np.any(a_acc_grid > b_acc_grid):
+            ax1b.fill_between(
+                t_acc_grid, b_acc_grid, a_acc_grid,
+                where=(a_acc_grid >= b_acc_grid), interpolate=True,
+                color='#2ca02c', alpha=0.12, label='Accuracy Gain Area'
+            )
+
+    ax1b.set_xlabel('Cumulative Time (s)', fontsize=label_fs, color='black')
+    ax1b.set_ylabel('Top-1 Accuracy (%)', color='black', fontsize=label_fs)
+    ax1b.tick_params(axis='x', labelcolor='black', labelsize=tick_fs)
+    ax1b.tick_params(axis='y', labelcolor='black', labelsize=tick_fs)
+    ax1b.set_xlim(left=0.0, right=common_max_t)
+    ax1b.set_ylim(bottom=0.0, top=105.0)
+    ax1b.grid(True, linestyle='--', alpha=0.45)
+    ax1b.legend(loc='lower right', framealpha=0.92, facecolor='white', fontsize=legend_fs)
+
+    plt.tight_layout()
+    plt.savefig(os.path.join(png_dir, f"fig1_multimodal_lyapunov_time_comparison_{timestamp}.png"), dpi=300, bbox_inches='tight')
+    plt.savefig(os.path.join(pdf_dir, f"fig1_multimodal_lyapunov_time_comparison_{timestamp}.pdf"), dpi=300, bbox_inches='tight')
     plt.close()
 
     # 图 2: 李雅普诺夫时延跟踪与虚拟队列稳定性
@@ -483,20 +612,22 @@ def plot_three_evaluation_figures(static_data, opt_history, save_dir="result"):
         ma_lat = np.convolve(round_latency, np.ones(w) / w, mode='valid')
         ax2_1.plot(rounds[w - 1:], ma_lat, color='#d62728', lw=2.5, label=f'Moving Avg ({w} rounds)')
     ax2_1.axhline(y=target_lat, color='black', linestyle='--', lw=2.0, label=rf'Target $T^{{target}}_{{avg}}={target_lat:.2f}$s')
-    ax2_1.set_xlabel('Global Rounds')
-    ax2_1.set_ylabel('Round Latency (s)')
-    ax2_1.set_title('Per-Round Latency Tracking')
+    ax2_1.set_xlabel('Global Rounds', fontsize=label_fs)
+    ax2_1.set_ylabel('Round Latency (s)', fontsize=label_fs)
+    ax2_1.set_title('Per-Round Latency Tracking', fontsize=title_fs)
+    ax2_1.tick_params(axis='both', labelsize=tick_fs)
     ax2_1.set_xlim(left=0, right=max_r)
     ax2_1.grid(True, linestyle='--', alpha=0.55)
-    ax2_1.legend(loc='upper right')
+    ax2_1.legend(loc='upper right', fontsize=legend_fs)
 
     ax2_2.plot(rounds, queue_Q, color='#9467bd', lw=2.2, label=r'Virtual Queue Backlog $Q(r)$')
-    ax2_2.set_xlabel('Global Rounds')
-    ax2_2.set_ylabel(r'Queue Backlog $Q(r)$')
-    ax2_2.set_title('Lyapunov Virtual Queue Stability')
+    ax2_2.set_xlabel('Global Rounds', fontsize=label_fs)
+    ax2_2.set_ylabel(r'Queue Backlog $Q(r)$', fontsize=label_fs)
+    ax2_2.set_title('Lyapunov Virtual Queue Stability', fontsize=title_fs)
+    ax2_2.tick_params(axis='both', labelsize=tick_fs)
     ax2_2.set_xlim(left=0, right=max_r)
     ax2_2.grid(True, linestyle='--', alpha=0.55)
-    ax2_2.legend(loc='upper right')
+    ax2_2.legend(loc='upper right', fontsize=legend_fs)
 
     plt.tight_layout()
     plt.savefig(os.path.join(png_dir, f"fig2_multimodal_queue_stability_{timestamp}.png"), dpi=300, bbox_inches='tight')
@@ -516,27 +647,30 @@ def plot_three_evaluation_figures(static_data, opt_history, save_dir="result"):
         ma_stragglers = np.convolve(dyn_stragglers, np.ones(w) / w, mode='valid')
         ax3_1.plot(rounds[w - 1:], ma_stragglers, color='#008b8b', lw=2.5, label=f'Moving Avg ({w} rounds)')
     ax3_1.axhline(y=50.0, color='#d62728', linestyle='--', lw=2.0, label='Static 50% Straggler Baseline')
-    ax3_1.set_xlabel('Global Rounds')
-    ax3_1.set_ylabel('Straggler Ratio (%)')
-    ax3_1.set_title('Dynamic Straggler Ratio Variation')
+    ax3_1.set_xlabel('Global Rounds', fontsize=label_fs)
+    ax3_1.set_ylabel('Straggler Ratio (%)', fontsize=label_fs)
+    ax3_1.set_title('Dynamic Straggler Ratio Variation', fontsize=title_fs)
+    ax3_1.tick_params(axis='both', labelsize=tick_fs)
     ax3_1.set_xlim(left=0, right=max_r)
     ax3_1.set_ylim(0.0, 100.0)
     ax3_1.grid(True, linestyle='--', alpha=0.55)
-    ax3_1.legend(loc='upper right')
+    ax3_1.legend(loc='upper right', fontsize=legend_fs)
 
     ax3_2.plot(rounds, avg_tau, color='#ff7f0e', lw=2.0, label=r'Adaptive Deadline $\tau^*$ (s)')
     ax3_2_twin = ax3_2.twinx()
     ax3_2_twin.plot(rounds, avg_I, color='#bcbd22', lw=2.0, linestyle='-.', label=r'Adaptive Multimodal LRMC $I^*$')
-    ax3_2.set_xlabel('Global Rounds')
-    ax3_2.set_ylabel(r'Communication Timeout $\tau^*$ (s)')
-    ax3_2_twin.set_ylabel(r'Computation Iterations $I^*$')
-    ax3_2.set_title('Coordinated Decisions Driving Elastic Trade-off')
+    ax3_2.set_xlabel('Global Rounds', fontsize=label_fs)
+    ax3_2.set_ylabel(r'Communication Timeout $\tau^*$ (s)', fontsize=label_fs)
+    ax3_2_twin.set_ylabel(r'Computation Iterations $I^*$', fontsize=label_fs)
+    ax3_2.set_title('Coordinated Decisions Driving Elastic Trade-off', fontsize=title_fs)
+    ax3_2.tick_params(axis='both', labelsize=tick_fs)
+    ax3_2_twin.tick_params(axis='y', labelsize=tick_fs)
     ax3_2.set_xlim(left=0, right=max_r)
     ax3_2.grid(True, linestyle='--', alpha=0.55)
 
     lines_1, labels_1 = ax3_2.get_legend_handles_labels()
     lines_2, labels_2 = ax3_2_twin.get_legend_handles_labels()
-    ax3_2.legend(lines_1 + lines_2, labels_1 + labels_2, loc='upper right')
+    ax3_2.legend(lines_1 + lines_2, labels_1 + labels_2, loc='upper right', fontsize=legend_fs)
 
     plt.tight_layout()
     plt.savefig(os.path.join(png_dir, f"fig3_multimodal_straggler_dynamics_{timestamp}.png"), dpi=300, bbox_inches='tight')

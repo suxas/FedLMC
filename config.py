@@ -3,10 +3,10 @@ import torch
 def get_base_config():
     return {
         # 数据集与任务配置 (可选: "UAV-AER" 或 "RSICD")
-        "dataset": "RSICD",
+        "dataset": "UAV-AER",
         "text_seq_len": 24,
         "text_vocab_size": 2500,
-        "global_rounds": 300,
+        "global_rounds": 100,
         "num_sbs": 3,
         "clients_per_sbs": 10,
         "seed": 42,
